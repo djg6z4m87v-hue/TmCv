@@ -71,7 +71,7 @@ def register(app, require_auth):
                 if not request.form.get('ai_consent'):
                     raise ValueError('Confirm sending your CV and vacancy details to OpenAI before saving the connection.')
                 workflow.save_ai_key(request.form['api_key'].strip())
-            minimum = max(27000, int(request.form.get('min_salary', '27000')))
+            minimum = max(0, int(request.form.get('min_salary', '27000')))
             target = min(10, max(1, int(request.form.get('daily_target', '10'))))
             confirmed = request.form.get('profile_confirmed') == 'on'
             if confirmed and (not workflow.cv_document() or not p['phone']):
@@ -84,7 +84,7 @@ def register(app, require_auth):
                                    'daily_discovery': '1' if request.form.get('daily_discovery') and confirmed else '0'})
             flash('Application settings saved. Changes to your profile require queued materials to be prepared again.', 'success')
         except (ValueError, TypeError):
-            flash('Check the profile, readable PDF/DOCX CV, AI consent and saved answers. Minimum salary is £27,000; daily target is 1–10.', 'error')
+            flash('Check the profile, readable PDF/DOCX CV, AI consent and saved answers. Enter 0 for no minimum salary; daily target is 1–10.', 'error')
         return redirect(url_for('application_dashboard'))
 
     @app.post('/applications/disconnect-ai')
@@ -155,10 +155,10 @@ def register(app, require_auth):
                 if request.form.get('salary_confirmed'):
                     try:
                         salary = int(request.form.get('salary_min', '0'))
-                        if not 27000 <= salary <= 1000000:
+                        if not 1 <= salary <= 1000000:
                             raise ValueError()
                     except ValueError:
-                        flash('Enter the advertised starting annual salary of £27,000 or above.', 'error')
+                        flash('Enter the advertised annual starting salary in pounds.', 'error')
                         return redirect(url_for('application_dashboard'))
                     db.execute('UPDATE jobs SET salary_min=?,salary_max=CASE WHEN salary_max IS NULL OR salary_max<? THEN ? ELSE salary_max END,salary_verified=1 WHERE id=?', (salary, salary, salary, row['job_id']))
                 if action == 'approve':
