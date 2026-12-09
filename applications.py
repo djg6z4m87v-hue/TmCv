@@ -15,6 +15,8 @@ from matching import score
 
 STATES = ('Queued', 'Preparing', 'Ready', 'Submitting', 'Submitted', 'Needs input', 'Unknown', 'Skipped')
 LEVER_HOSTS = {'jobs.lever.co', 'jobs.eu.lever.co'}
+LOCAL_SEARCHES = ('Nottingham', 'Derby', 'Leicester', 'Mansfield', 'Newark', 'Loughborough')
+LOCAL_PLACE = re.compile(r'\b(?:nottingham(?:shire)?|derby(?:shire)?|leicester(?:shire)?|mansfield|newark|loughborough|beeston|arnold|gedling|rushcliffe|west bridgford|hucknall|ilkeston|long eaton|eastwood|kimberley|bingham|southwell|sutton.in.ashfield|kirkby.in.ashfield|melton mowbray)\b', re.I)
 PROFILE_FIELDS = ('name', 'email', 'phone', 'location', 'current_company', 'linkedin', 'cv_text', 'answers')
 
 
@@ -165,12 +167,24 @@ def profile_fingerprint(config=None):
     return digest({'profile': profile(config), 'cv_sha': doc['sha256'] if doc else None, 'cv_text': config.get('cv_text', '')})
 
 
+def local_vacancy(location):
+    return bool(LOCAL_PLACE.search(location or ''))
+
+
+def salary_minimum(config):
+    return max(0, int(config.get('min_salary', '27000')))
+
+
+def meets_salary(job, minimum):
+    return not minimum or bool(job['salary_verified'] and job['salary_min'] is not None and job['salary_min'] >= minimum)
+
+
 def eligibility(app, config=None):
     config = config or settings()
     if 'adzuna.' in (urlparse(app['canonical_url']).hostname or ''):
         return 'Replace the old Adzuna link with a direct employer application URL, or run web search.'
-    minimum = max(27000, int(config.get('min_salary', '27000')))
-    if not app['salary_verified'] or app['salary_min'] is None or app['salary_min'] < minimum:
+    minimum = salary_minimum(config)
+    if not meets_salary(app, minimum):
         return f'Confirm an advertised salary starting at £{minimum:,} or above.'
     words = (app['title'] + ' ' + app['company'] + ' ' + app['description']).lower()
     excluded = ['recruitment agency', 'on behalf of our client', 'recruitment services', 'call centre', 'call center', 'telesales']
@@ -285,7 +299,7 @@ def begin_submission(app_id):
     day = datetime.now(ZoneInfo('Europe/London')).date().isoformat()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        app = db.execute('SELECT * FROM applications WHERE id=?', (app_id,)).fetchone()
+        app = db.execute('SELECT a.*,j.location,j.status AS job_status FROM applications a JOIN jobs j ON a.job_id=j.id WHERE a.id=?', (app_id,)).fetchone()
         config = {r['key']: r['value'] for r in db.execute('SELECT key,value FROM settings')}
         cap = min(10, max(1, int(config.get('daily_target', '10'))))
         used = db.execute("SELECT COUNT(*) FROM application_events WHERE state='Attempt' AND message=?", (day,)).fetchone()[0]
@@ -295,7 +309,10 @@ def begin_submission(app_id):
             return False
         if app['profile_hash'] != profile_fingerprint(config):
             return False
-        if config.get('auto_submit') != '1' and app['approved_hash'] != digest([app['cover_letter'], app['profile_hash']]):
+        owner_approved = app['approved_hash'] == digest([app['cover_letter'], app['profile_hash']])
+        if not owner_approved and (config.get('auto_submit') != '1' or not local_vacancy(app['location'])):
+            return False
+        if app['job_status'] in ('Applied', 'Interview', 'Offer', 'Rejected', 'Withdrawn'):
             return False
         db.execute('UPDATE applications SET submit_started=CURRENT_TIMESTAMP WHERE id=?', (app_id,))
         db.execute("INSERT INTO application_events(application_id,state,message) VALUES (?,'Attempt',?)", (app_id, day))
@@ -316,7 +333,11 @@ def worker_once(submitter=None):
     if reason or app['profile_hash'] != profile_fingerprint(config):
         record(app_id, 'Needs input', reason or 'Your profile changed. Prepare fresh materials before submitting.')
         return True
-    if config.get('auto_submit') != '1' and app['approved_hash'] != digest([app['cover_letter'], app['profile_hash']]):
+    owner_approved = app['approved_hash'] == digest([app['cover_letter'], app['profile_hash']])
+    if not owner_approved and not local_vacancy(app['location']):
+        record(app_id, 'Needs input', 'Outside the Nottingham-area automatic submission scope. Review this application manually.')
+        return True
+    if config.get('auto_submit') != '1' and not owner_approved:
         record(app_id, 'Needs input', 'Review the cover letter and approve this application, or enable automatic submission.')
         return True
     if submission_limit_reached(config):
@@ -350,21 +371,24 @@ def discover():
     cv = profile(config).get('cv_text', '')
     if not cv or config.get('profile_confirmed') != '1':
         return {'queued': 0, 'errors': ['Confirm your CV and profile before finding application matches.']}
-    minimum = max(27000, int(config.get('min_salary', '27000')))
+    minimum = salary_minimum(config)
     matches, errors = {}, []
     # One relevant query per category keeps each scheduled run bounded.
     for category, queries in CATEGORIES.items():
         if not queries:
             continue
-        try:
-            for job in search_jobs(queries[0], 'United Kingdom', count=30):
-                if not job.get('salary_verified') or job.get('salary_min') is None or job['salary_min'] < minimum:
-                    continue
-                job.update(category=category, match_score=score(job, cv))
-                if job['match_score'] >= 30:
-                    matches[job['source_id']] = job
-        except JobSearchError:
-            errors.append(f'{category}: web search unavailable; use the vacancies dashboard to browse web results.')
+        for location in LOCAL_SEARCHES:
+            try:
+                for job in search_jobs(queries[0], location, count=12, allow_wider=False):
+                    if (job.get('search_scope') or job.get('result_kind') == 'Employer page'
+                            or job.get('location_verified') is False or not local_vacancy(job.get('location'))
+                            or not meets_salary(job, minimum)):
+                        continue
+                    job.update(category=category, match_score=score(job, cv))
+                    if job['match_score'] >= 30:
+                        matches[job['source_id']] = job
+            except JobSearchError:
+                errors.append(f'{category} ({location}): web search unavailable.')
     queued = 0
     for job in sorted(matches.values(), key=lambda j: j['match_score'], reverse=True):
         if queued >= 10:

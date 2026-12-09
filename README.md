@@ -17,7 +17,7 @@ Open `/applications` from the vacancies dashboard.
    individual material approval, and optionally daily discovery after 08:00 UK.
 4. Add saved vacancies to the queue. Paste a direct employer link when a search
    result links to an aggregator. Include the full advert and verified starting
-   salary. Minimum starting salary is £27,000; maximum is ten attempts per UK day.
+   salary. The default starting salary minimum is £27,000; enter 0 to remove it. The maximum is ten attempts per UK day.
 5. The worker checks essential requirements against the CV and prepares a tailored
    cover letter. A low-level matching score is a heuristic, not a hiring prediction.
 6. Standard **Lever-hosted forms** are supported at `jobs.lever.co` and
@@ -118,8 +118,10 @@ These probes never save jobs or enqueue applications.
 Adzuna is no longer called. Existing Adzuna jobs stay in storage but are hidden from
 the active dashboard/queue picker; existing queued applications need a direct URL.
 
-Daily application discovery searches one query per category, ranks CV keyword
-matches and queues up to ten; this is a discovery cap, not a submission promise.
+Daily application discovery searches Nottingham and nearby areas only, ranks CV
+keyword matches and queues up to ten new jobs. This is a discovery cap, not a
+submission promise. Automatic submissions stay local; other roles require
+individual review.
 Agency/call-centre indicators and senior-role titles block automated submission.
 The independent legacy `daily_runner.py` Railway cron service only logs a
 shortlist. The web container's application worker owns the new persistent queue;
@@ -149,8 +151,7 @@ writes require internet; no personal data or writes are cached offline.
 The default search combines public-sector sources with verified Monzo, GoCardless,
 Modulr and HSPG employer feeds and general web discovery. Select **Best matches for
 my CV** to choose search terms from saved CV text. Keyword scores are shortlist
-signals: confirm essential requirements on the advert. Unknown salaries remain
-browse-only, and automatic applications retain the £27,000 minimum.
+signals: confirm essential requirements on the advert. The default £27,000 floor can be changed or removed using 0 in application settings. A positive minimum requires published salary evidence.
 
 Personalised letter downloads use saved applicant details and CV evidence plus the
 specific vacancy description, without placeholders or invented company projects.

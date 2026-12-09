@@ -168,6 +168,7 @@ def _inspect(result, location):
         return None  # Never offer a known broken or inaccessible page as a vacancy.
     url, body = page
     low = high = None
+    location_verified = False
     company = urlparse(url).hostname
     try:
         root = html_parser.fromstring(body)
@@ -204,7 +205,9 @@ def _inspect(result, location):
             place = place[0] if place else {}
         address = place.get('address', {}) if isinstance(place, dict) else {}
         if isinstance(address, dict):
-            location = ', '.join(str(address.get(k) or '') for k in ('addressLocality', 'addressRegion') if address.get(k)) or location
+            advertised_location = ', '.join(str(address.get(k) or '') for k in ('addressLocality', 'addressRegion') if address.get(k))
+            location_verified = bool(advertised_location)
+            location = advertised_location or location
         low, high = _salary(post)
         if low is None:
             from employer_web import annual_salary
@@ -218,7 +221,7 @@ def _inspect(result, location):
     return {'source_id': 'web:' + hashlib.sha256(url.encode()).hexdigest(), 'title': title[:200],
             'company': company[:200], 'location': location[:200], 'url': url,
             'description': description[:15000], 'salary_min': low, 'salary_max': high,
-            'salary_verified': int(low is not None)}
+            'salary_verified': int(low is not None), 'location_verified': location_verified}
 
 
 def general_web_search(query, location, count=20):
@@ -236,12 +239,13 @@ def general_web_search(query, location, count=20):
         return [job for job in pool.map(lambda r: _inspect(r, location), candidates[:8]) if job]
 
 
-def search_jobs(query, location, count=20):
+def search_jobs(query, location, count=20, *, allow_wider=True):
     """Read official employer vacancy pages. Return provider status separately."""
     from employer_web import search
     from employer_feeds import search_boards
     with ThreadPoolExecutor(max_workers=2) as pool:
-        public = pool.submit(search, query[:150], location[:100], min(max(count, 1), 20))
+        public_args = (query[:150], location[:100], min(max(count, 1), 20))
+        public = pool.submit(search, *public_args) if allow_wider else pool.submit(search, *public_args, allow_wider=False)
         private = pool.submit(search_boards, query[:150], location[:100], min(max(count, 1), 20))
         rows, diagnostics = public.result()
         private_rows, private_diagnostics = private.result()

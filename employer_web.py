@@ -229,7 +229,7 @@ def scotland_search(query, location, count):
                   'matched': len(links), 'readable': len(jobs)}
 
 
-def search(query, location, count=20):
+def search(query, location, count=20, *, allow_wider=True):
     results, diagnostics = {}, []
     providers = [notts_search, scotland_search]
     def run(provider):
@@ -242,7 +242,7 @@ def search(query, location, count=20):
             diagnostics.append(status)
             for job in jobs:
                 results[job['source_id']] = job
-    if not results and location != 'United Kingdom':
+    if allow_wider and not results and location != 'United Kingdom':
         try:
             broader, status = scotland_search(query, 'United Kingdom', count)
             status['scope'] = 'UK-wide alternatives'

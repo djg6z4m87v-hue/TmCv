@@ -207,3 +207,39 @@ def test_daily_discovery_counts_only_new_applications(setup, monkeypatch):
     assert wf.discover() == {'queued': 0, 'errors': []}
     with connect() as db:
         assert db.execute('SELECT COUNT(*) FROM applications').fetchone()[0] == 13
+
+
+def test_opted_out_salary_filter_and_local_search(setup, monkeypatch):
+    import jobs
+    wf.put_settings({'min_salary':'0'})
+    low_paid = dict(source_id='local:1',title='Legal Assistant',company='Example',
+                    location='Beeston', url='https://local.example.org/job/1',
+                    description='Legal research and client communication.',salary_min=None,
+                    salary_max=None,salary_verified=0)
+    rows = [low_paid, dict(low_paid,source_id='local:wrong',location='Glasgow',
+                            url='https://local.example.org/job/2'),
+            dict(low_paid,source_id='local:guessed',location_verified=False,
+                 url='https://local.example.org/job/3')]
+    calls = []
+    def results(query, location, **kwargs):
+        calls.append((location,kwargs['allow_wider']))
+        return rows
+    monkeypatch.setattr(jobs,'search_jobs',results)
+    monkeypatch.setattr(wf,'score',lambda *_:80)
+    assert wf.discover() == {'queued':1,'errors':[]}
+    assert {location for location,_ in calls} == set(wf.LOCAL_SEARCHES)
+    assert all(not wider for _,wider in calls)
+    assert wf.eligibility(dict(wf.get_application(setup), salary_min=None,salary_verified=0)) == ''
+
+
+def test_auto_submit_blocks_out_of_area_before_any_browser_action(setup):
+    with connect() as db:
+        db.execute("UPDATE jobs SET location='Glasgow' WHERE id=1")
+    ready(setup)
+    submitter=Mock()
+    assert wf.worker_once(submitter=submitter)
+    submitter.assert_not_called()
+    assert 'Nottingham-area' in wf.get_application(setup)['reason']
+    with connect() as db:
+        db.execute("UPDATE applications SET state='Submitting' WHERE id=?", (setup,))
+    assert not wf.begin_submission(setup)
