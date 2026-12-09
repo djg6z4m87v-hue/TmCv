@@ -97,7 +97,13 @@ def get_application(app_id):
 
 
 def enqueue(job_id, direct_url=None):
+    return _enqueue(job_id, direct_url)[0]
+
+
+def _enqueue(job_id, direct_url=None):
+    """Return (application_id, created) under a single SQLite writer lock."""
     with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
         job = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
         if not job:
             raise ValueError('Vacancy not found.')
@@ -108,10 +114,10 @@ def enqueue(job_id, direct_url=None):
             raise ValueError('Use the direct employer vacancy URL or find a fresh result with web search.')
         old = db.execute('SELECT id FROM applications WHERE job_id=? OR canonical_url=?', (job_id, url)).fetchone()
         if old:
-            return old['id']
+            return old['id'], False
         cur = db.execute('INSERT INTO applications(job_id,canonical_url) VALUES (?,?)', (job_id, url))
         record(cur.lastrowid, 'Queued', 'Waiting for preparation.', db)
-        return cur.lastrowid
+        return cur.lastrowid, True
 
 
 def cv_document():
@@ -360,14 +366,16 @@ def discover():
         except JobSearchError:
             errors.append(f'{category}: web search unavailable; use the vacancies dashboard to browse web results.')
     queued = 0
-    for job in sorted(matches.values(), key=lambda j: j['match_score'], reverse=True)[:10]:
+    for job in sorted(matches.values(), key=lambda j: j['match_score'], reverse=True):
+        if queued >= 10:
+            break
         with connect() as db:
             db.execute('''INSERT OR IGNORE INTO jobs(source_id,title,company,location,category,url,description,salary_min,salary_max,salary_verified,match_score)
                 VALUES (:source_id,:title,:company,:location,:category,:url,:description,:salary_min,:salary_max,:salary_verified,:match_score)''', job)
             row = db.execute('SELECT id FROM jobs WHERE source_id=?', (job['source_id'],)).fetchone()
         try:
-            app_id = enqueue(row['id'])
-            queued += 1
+            _, created = _enqueue(row['id'])
+            queued += int(created)
         except ValueError:
             continue
     return {'queued': queued, 'errors': errors}
