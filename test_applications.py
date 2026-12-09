@@ -184,3 +184,26 @@ def test_supported_urls_only():
     assert not network_allowed('https://jobs.lever.co@evil.example/collect')
     with pytest.raises(ValueError):
         wf.canonical_url('https://user:password@example.org/job')
+
+
+def test_daily_discovery_counts_only_new_applications(setup, monkeypatch):
+    import jobs
+
+    def result(i, url):
+        return {'source_id': f'discovery:{i}', 'title': 'Legal Assistant',
+                'company': 'Example', 'location': 'Nottingham', 'url': url,
+                'description': 'Legal research, case administration and client communication.',
+                'salary_min': 27000, 'salary_max': 32000, 'salary_verified': 1}
+
+    # More than ten higher-ranked source aliases of an already queued vacancy.
+    # They must not exhaust the ten-new-applications cap.
+    per_run = [result(i, URL + f'/apply?source={i}') for i in range(12)]
+    per_run += [result(i, f'https://example.org/careers/{i}') for i in range(12, 24)]
+    monkeypatch.setattr(jobs, 'search_jobs', lambda *args, **kwargs: per_run)
+    monkeypatch.setattr(wf, 'score', lambda job, cv: 100 if 'lever.co' in job['url'] else 75)
+
+    assert wf.discover() == {'queued': 10, 'errors': []}
+    assert wf.discover() == {'queued': 2, 'errors': []}
+    assert wf.discover() == {'queued': 0, 'errors': []}
+    with connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM applications').fetchone()[0] == 13
